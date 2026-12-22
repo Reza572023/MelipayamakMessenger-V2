@@ -236,7 +236,7 @@ fun MelipayamakApp(
                         onSaveApi = { vm.saveApiConfig(it) },
                         onUpdateAppPrefs = { vm.saveAppPrefs(it) },
                         onSaveApk = { vm.saveApkConfig(it) },
-                        onTestConnection = { vm.testConnection() },
+                        onTestConnection = { vm.testConnection(it) },
                         onTestNotification = { vm.sendTestNotification() },
                         onSyncNow = { vm.syncIncomingMessages(silentIfEmpty = false) },
                         onResetDemo = { vm.resetDemoData() }
@@ -758,7 +758,7 @@ private fun SettingsScreen(
     onSaveApi: (ApiConfig) -> Unit,
     onUpdateAppPrefs: (AppPreferences) -> Unit,
     onSaveApk: (ApkInfoConfig) -> Unit,
-    onTestConnection: () -> Unit,
+    onTestConnection: (ApiConfig) -> Unit,
     onTestNotification: () -> Unit,
     onSyncNow: () -> Unit,
     onResetDemo: () -> Unit
@@ -916,7 +916,9 @@ private fun SettingsScreen(
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("ذخیره تنظیمات") }
-                        OutlinedButton(onClick = onTestConnection, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = {
+                            onTestConnection(apiConfig.copy(username = username.trim(), password = password.trim(), demoMode = demoMode))
+                        }, modifier = Modifier.weight(1f)) {
                             Text("تست اتصال")
                         }
                     }

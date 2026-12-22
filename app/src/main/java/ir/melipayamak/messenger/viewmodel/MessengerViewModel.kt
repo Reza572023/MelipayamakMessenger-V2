@@ -365,26 +365,27 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(statusMessage = "اعلان آزمایشی ارسال شد (نوار اعلان گوشی را بررسی کنید).") }
     }
 
-    fun testConnection() {
-        val cfg = _state.value.apiConfig
+    fun testConnection(cfg: ApiConfig) {
         if (cfg.demoMode) {
-            _state.update { it.copy(statusMessage = "تست حالت دمو موفق بود (اعتبار: ${it.credit} پیامک).") }
+            _state.update { it.copy(statusMessage = "حالت دمو روشن است؛ برای تست واقعی آن را خاموش کنید.") }
             return
         }
         viewModelScope.launch {
             _state.update { it.copy(isSyncing = true) }
             runCatching {
-                MelipayamakClient.api.getCredit(cfg.username, cfg.password)
-            }.onSuccess { resp ->
-                val value = resp.get("Value")?.asString ?: "0"
-                val ret = resp.get("RetStatus")?.asInt ?: 0
-                if (ret == 1) {
-                    val creditVal = value.toDoubleOrNull()?.toInt() ?: _state.value.credit
+                require(cfg.username.isNotBlank() && cfg.password.isNotBlank()) { "نام کاربری و رمز وب‌سرویس را وارد کنید" }
+                val resp = MelipayamakClient.api.getCredit(mapOf("username" to cfg.username, "password" to cfg.password))
+                fun field(key: String) = resp.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+                val ret = field("RetStatus")
+                check(ret == "1") { "پاسخ پنل (${ret ?: "نامشخص"}): ${field("StrRetStatus") ?: "پاسخ نامعتبر"}" }
+                val value = field("Value") ?: error("اعتبار در پاسخ نیست")
+                val creditVal = value.toDoubleOrNull()?.toInt() ?: error("اعتبار نامعتبر")
+                val saved = _state.value.apiConfig
+                if (!saved.demoMode && saved.username == cfg.username && saved.password == cfg.password) {
                     storage.saveCredit(creditVal)
-                    _state.update { it.copy(isSyncing = false, credit = creditVal, statusMessage = "اتصال موفق! اعتبار: $value") }
-                } else {
-                    _state.update { it.copy(isSyncing = false, statusMessage = "پاسخ پنل: ${resp.get("StrRetStatus")?.asString ?: value}") }
+                    _state.update { it.copy(credit = creditVal) }
                 }
+                _state.update { it.copy(isSyncing = false, statusMessage = "اتصال موفق! اعتبار: $value") }
             }.onFailure { err ->
                 _state.update { it.copy(isSyncing = false, statusMessage = "خطا در اتصال: ${err.localizedMessage}") }
             }
