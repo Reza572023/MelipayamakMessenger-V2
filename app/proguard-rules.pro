@@ -1,0 +1,4 @@
+-keepattributes Signature
+-keepattributes *Annotation*
+-keep class ir.melipayamak.messenger.model.** { *; }
+-keep class ir.melipayamak.messenger.network.** { *; }
