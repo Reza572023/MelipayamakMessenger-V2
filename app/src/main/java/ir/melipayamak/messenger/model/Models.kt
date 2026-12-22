@@ -41,8 +41,8 @@ data class AppPreferences(
 data class ApkInfoConfig(
     val appName: String = "ملی‌مسنجر",
     val packageName: String = "ir.melipayamak.messenger",
-    val versionName: String = "1.1.0",
-    val versionCode: Int = 2,
+    val versionName: String = "1.2.0",
+    val versionCode: Int = 3,
     val minSdk: Int = 24,
     val targetSdk: Int = 34
 )

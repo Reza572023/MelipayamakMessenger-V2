@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import ir.melipayamak.messenger.MainActivity
+import ir.melipayamak.messenger.R
 
 object SmsNotifier {
     const val CHANNEL_ID = "melipayamak_incoming_sms"
@@ -64,7 +65,8 @@ object SmsNotifier {
         )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setSmallIcon(R.drawable.ic_stat_melipayamak)
+            .setColor(0xFF0A8F6B.toInt())
             .setContentTitle("پیامک جدید از $senderTitle")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
