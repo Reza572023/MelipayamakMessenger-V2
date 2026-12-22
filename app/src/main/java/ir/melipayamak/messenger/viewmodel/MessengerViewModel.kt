@@ -27,6 +27,7 @@ import java.util.Locale
 data class UiState(
     val contacts: List<Contact> = emptyList(),
     val messages: List<SmsMessage> = emptyList(),
+    val archivedPhones: Set<String> = emptySet(),
     val apiConfig: ApiConfig = ApiConfig(),
     val appPrefs: AppPreferences = AppPreferences(),
     val apkConfig: ApkInfoConfig = ApkInfoConfig(),
@@ -42,6 +43,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         UiState(
             contacts = storage.loadContacts(),
             messages = storage.loadMessages(),
+            archivedPhones = storage.loadArchivedPhones(),
             apiConfig = storage.loadApiConfig(),
             appPrefs = storage.loadAppPrefs(),
             apkConfig = storage.loadApkConfig(),
@@ -80,11 +82,13 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             val unread = list.count { !it.isOutgoing && !it.read }
             ConversationSummary(phone, contact, list.last(), unread)
         }.reversed().filter { conv ->
+            val isArchived = st.archivedPhones.contains(conv.phone)
             val matchesFilter = when (filter) {
-                "unread" -> conv.unreadCount > 0
-                "in" -> !conv.lastMessage.isOutgoing
-                "out" -> conv.lastMessage.isOutgoing
-                else -> true
+                "archived" -> isArchived
+                "unread" -> !isArchived && conv.unreadCount > 0
+                "in" -> !isArchived && !conv.lastMessage.isOutgoing
+                "out" -> !isArchived && conv.lastMessage.isOutgoing
+                else -> !isArchived
             }
             val matchesQuery = q.isEmpty() ||
                 (conv.contact?.name?.lowercase()?.contains(q) == true) ||
@@ -105,6 +109,51 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun closeChat() {
         _state.update { it.copy(activePhone = null) }
+    }
+
+    fun isPhoneArchived(phone: String): Boolean {
+        return _state.value.archivedPhones.contains(normalizePhone(phone))
+    }
+
+    fun archiveConversation(phone: String) {
+        val clean = normalizePhone(phone)
+        val updated = _state.value.archivedPhones + clean
+        storage.saveArchivedPhones(updated)
+        _state.update {
+            it.copy(
+                archivedPhones = updated,
+                activePhone = if (it.activePhone == clean) null else it.activePhone,
+                statusMessage = "گفتگو به بایگانی منتقل شد."
+            )
+        }
+    }
+
+    fun unarchiveConversation(phone: String) {
+        val clean = normalizePhone(phone)
+        val updated = _state.value.archivedPhones - clean
+        storage.saveArchivedPhones(updated)
+        _state.update {
+            it.copy(
+                archivedPhones = updated,
+                statusMessage = "گفتگو از بایگانی بازگردانده شد."
+            )
+        }
+    }
+
+    fun deleteConversation(phone: String) {
+        val clean = normalizePhone(phone)
+        val updatedMessages = _state.value.messages.filterNot { normalizePhone(it.phone) == clean }
+        val updatedArchived = _state.value.archivedPhones - clean
+        storage.saveMessages(updatedMessages)
+        storage.saveArchivedPhones(updatedArchived)
+        _state.update {
+            it.copy(
+                messages = updatedMessages,
+                archivedPhones = updatedArchived,
+                activePhone = if (it.activePhone == clean) null else it.activePhone,
+                statusMessage = "گفتگو حذف شد."
+            )
+        }
     }
 
     fun saveContact(existingId: String?, name: String, phone: String, group: String, note: String) {

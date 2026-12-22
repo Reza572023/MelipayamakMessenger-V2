@@ -184,19 +184,26 @@ fun MelipayamakApp(
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (activePhone != null) {
+                val isThreadArchived = state.archivedPhones.contains(normalizePhone(activePhone))
                 ChatThreadScreen(
                     phone = activePhone,
                     contact = vm.getContactForPhone(activePhone),
                     messages = state.messages.filter { normalizePhone(it.phone) == normalizePhone(activePhone) },
                     senderLine = state.apiConfig.senderLine,
                     fontSizeSp = fontSizeSp,
+                    isArchived = isThreadArchived,
                     onBack = { vm.closeChat() },
                     onSend = { text -> vm.sendSms(activePhone, text) },
                     onSaveContactClick = {
                         editingContact = vm.getContactForPhone(activePhone)
                         prefillPhone = activePhone
                         showContactDialog = true
-                    }
+                    },
+                    onToggleArchive = {
+                        if (isThreadArchived) vm.unarchiveConversation(activePhone)
+                        else vm.archiveConversation(activePhone)
+                    },
+                    onDeleteConversation = { vm.deleteConversation(activePhone) }
                 )
             } else {
                 when (currentTab) {
@@ -206,6 +213,7 @@ fun MelipayamakApp(
                         senderLine = state.apiConfig.senderLine,
                         credit = state.credit,
                         fontSizeSp = fontSizeSp,
+                        archivedCount = state.archivedPhones.size,
                         isSyncing = state.isSyncing,
                         onSync = { vm.syncIncomingMessages(silentIfEmpty = false) },
                         onOpenChat = { vm.openChat(it) }
@@ -277,14 +285,25 @@ private fun ChatsScreen(
     senderLine: String,
     credit: Int,
     fontSizeSp: Float,
+    archivedCount: Int,
     isSyncing: Boolean,
     onSync: () -> Unit,
     onOpenChat: (String) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("all") }
+    var pendingDeletePhone by remember { mutableStateOf<String?>(null) }
+    var menuForPhone by remember { mutableStateOf<String?>(null) }
+
     val conversations = vm.getConversations(filter, search)
-    val filters = listOf("all" to "همه", "unread" to "خوانده‌نشده", "in" to "دریافتی", "out" to "ارسالی")
+    val archiveLabel = if (archivedCount > 0) "بایگانی ($archivedCount)" else "بایگانی"
+    val filters = listOf(
+        "all" to "همه",
+        "unread" to "خوانده‌نشده",
+        "in" to "دریافتی",
+        "out" to "ارسالی",
+        "archived" to archiveLabel
+    )
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -332,59 +351,127 @@ private fun ChatsScreen(
 
         HorizontalDivider()
 
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(conversations, key = { it.phone }) { conv ->
-                val title = conv.contact?.name ?: conv.phone
-                val bg = conv.contact?.let { AvatarPalette[it.colorIndex % AvatarPalette.size] } ?: Color(0xFF94A3B8)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenChat(conv.phone) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier.size(46.dp).clip(CircleShape).background(bg),
-                        contentAlignment = Alignment.Center
+        if (conversations.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (filter == "archived") "هیچ گفتگویی در بایگانی نیست." else "گفتگویی پیدا نشد.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp
+                )
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(conversations, key = { it.phone }) { conv ->
+                    val title = conv.contact?.name ?: conv.phone
+                    val bg = conv.contact?.let { AvatarPalette[it.colorIndex % AvatarPalette.size] } ?: Color(0xFF94A3B8)
+                    val isArchived = filter == "archived"
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenChat(conv.phone) }
+                            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (conv.contact != null) conv.contact.name.take(2) else "SMS",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(title, fontWeight = FontWeight.Bold, fontSize = fontSizeSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(conv.lastMessage.time, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(46.dp).clip(CircleShape).background(bg),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = (if (conv.lastMessage.isOutgoing) "شما: " else "") + conv.lastMessage.text,
-                                fontSize = (fontSizeSp - 1.5f).coerceAtLeast(11f).sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                text = if (conv.contact != null) conv.contact.name.take(2) else "SMS",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
                             )
-                            if (conv.unreadCount > 0) {
-                                Spacer(Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier.size(22.dp).clip(CircleShape).background(Color(0xFF059669)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("${conv.unreadCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(title, fontWeight = FontWeight.Bold, fontSize = fontSizeSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(conv.lastMessage.time, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = (if (conv.lastMessage.isOutgoing) "شما: " else "") + conv.lastMessage.text,
+                                    fontSize = (fontSizeSp - 1.5f).coerceAtLeast(11f).sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (conv.unreadCount > 0) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier.size(22.dp).clip(CircleShape).background(Color(0xFF059669)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("${conv.unreadCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
+
+                        Box {
+                            IconButton(onClick = { menuForPhone = conv.phone }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "گزینه‌های گفتگو")
+                            }
+                            DropdownMenu(
+                                expanded = menuForPhone == conv.phone,
+                                onDismissRequest = { menuForPhone = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isArchived) "برگرداندن از بایگانی" else "بایگانی گفتگو") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        menuForPhone = null
+                                        if (isArchived) vm.unarchiveConversation(conv.phone)
+                                        else vm.archiveConversation(conv.phone)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("حذف گفتگو", color = Color(0xFFE11D48)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFE11D48))
+                                    },
+                                    onClick = {
+                                        menuForPhone = null
+                                        pendingDeletePhone = conv.phone
+                                    }
+                                )
+                            }
+                        }
                     }
+                    HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
             }
         }
+    }
+
+    pendingDeletePhone?.let { targetPhone ->
+        val displayName = vm.getContactForPhone(targetPhone)?.name ?: targetPhone
+        AlertDialog(
+            onDismissRequest = { pendingDeletePhone = null },
+            title = { Text("حذف گفتگو؟") },
+            text = { Text("تمام پیام‌های گفتگو با «$displayName» حذف خواهد شد.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                    onClick = {
+                        vm.deleteConversation(targetPhone)
+                        pendingDeletePhone = null
+                    }
+                ) { Text("حذف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePhone = null }) { Text("انصراف") }
+            }
+        )
     }
 }
 
@@ -396,11 +483,16 @@ private fun ChatThreadScreen(
     messages: List<SmsMessage>,
     senderLine: String,
     fontSizeSp: Float,
+    isArchived: Boolean,
     onBack: () -> Unit,
     onSend: (String) -> Unit,
-    onSaveContactClick: () -> Unit
+    onSaveContactClick: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onDeleteConversation: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
+    var showMenu by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val partInfo = calcSmsParts(draft)
     val listState = rememberLazyListState()
 
@@ -428,7 +520,34 @@ private fun ChatThreadScreen(
                     onClick = onSaveContactClick,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
-                    Text(if (contact == null) "+ ذخیره مخاطب" else "ویرایش", fontSize = 12.sp)
+                    Text(if (contact == null) "+ ذخیره" else "ویرایش", fontSize = 12.sp)
+                }
+                Box {
+                    IconButton(onClick = { showMenu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "گزینه‌ها", tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (isArchived) "برگرداندن از بایگانی" else "بایگانی گفتگو") },
+                            leadingIcon = {
+                                Icon(if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive, null)
+                            },
+                            onClick = {
+                                showMenu = false
+                                onToggleArchive()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("حذف گفتگو", color = Color(0xFFE11D48)) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, null, tint = Color(0xFFE11D48))
+                            },
+                            onClick = {
+                                showMenu = false
+                                showDeleteConfirm = true
+                            }
+                        )
+                    }
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -520,6 +639,26 @@ private fun ChatThreadScreen(
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("حذف گفتگو؟") },
+            text = { Text("تمام پیام‌های این گفتگو حذف خواهد شد.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteConversation()
+                    }
+                ) { Text("حذف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("انصراف") }
+            }
+        )
     }
 }
 

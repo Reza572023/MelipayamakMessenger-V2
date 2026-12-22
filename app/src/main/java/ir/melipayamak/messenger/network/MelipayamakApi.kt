@@ -65,6 +65,13 @@ interface MelipayamakApi {
         @Field("username") username: String,
         @Field("password") password: String
     ): JsonObject
+
+    @FormUrlEncoded
+    @POST("GetBasePrice")
+    suspend fun getBasePrice(
+        @Field("username") username: String,
+        @Field("password") password: String
+    ): JsonObject
 }
 
 object MelipayamakClient {

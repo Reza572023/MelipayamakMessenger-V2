@@ -70,6 +70,14 @@ class AppStorage(context: Context) {
         prefs.edit().putString(KEY_APK, gson.toJson(config)).apply()
     }
 
+    fun loadArchivedPhones(): Set<String> {
+        return prefs.getStringSet(KEY_ARCHIVED, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun saveArchivedPhones(phones: Set<String>) {
+        prefs.edit().putStringSet(KEY_ARCHIVED, phones).apply()
+    }
+
     fun loadCredit(): Int = prefs.getInt(KEY_CREDIT, 1450)
 
     fun saveCredit(credit: Int) {
@@ -87,6 +95,7 @@ class AppStorage(context: Context) {
         private const val KEY_APP_PREFS = "app_prefs_json"
         private const val KEY_APK = "apk_config_json"
         private const val KEY_CREDIT = "demo_credit"
+        private const val KEY_ARCHIVED = "archived_phones"
 
         fun defaultContacts(): List<Contact> = listOf(
             Contact("c1", "علی رضایی", "09123456789", "مشتریان", "مشتری عمده تهران", 0),
