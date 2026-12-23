@@ -3,6 +3,10 @@ package ir.melipayamak.messenger.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import ir.melipayamak.messenger.data.AppStorage
 import ir.melipayamak.messenger.model.ApiConfig
 import ir.melipayamak.messenger.model.ApkInfoConfig
@@ -12,7 +16,6 @@ import ir.melipayamak.messenger.model.ConversationSummary
 import ir.melipayamak.messenger.model.SmsMessage
 import ir.melipayamak.messenger.model.calcSmsParts
 import ir.melipayamak.messenger.model.normalizePhone
-import ir.melipayamak.messenger.network.PanelSoap
 import ir.melipayamak.messenger.network.MelipayamakClient
 import ir.melipayamak.messenger.notify.SmsNotifier
 import kotlinx.coroutines.delay
@@ -32,8 +35,8 @@ data class UiState(
     val apiConfig: ApiConfig = ApiConfig(),
     val appPrefs: AppPreferences = AppPreferences(),
     val apkConfig: ApkInfoConfig = ApkInfoConfig(),
-    val panelCredit: String? = null,
     val credit: Int = 1450,
+    val creditDisplay: String = "1450",
     val activePhone: String? = null,
     val statusMessage: String? = null,
     val isSyncing: Boolean = false
@@ -41,17 +44,17 @@ data class UiState(
 
 class MessengerViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = AppStorage(application)
+    private val initialCredit = storage.loadCredit()
     private val _state = MutableStateFlow(
         UiState(
             contacts = storage.loadContacts(),
-            messages = storage.loadMessages().map { msg ->
-                if (!msg.read && AppStorage.defaultMessages().contains(msg)) msg.copy(read = true) else msg
-            },
+            messages = storage.loadMessages(),
             archivedPhones = storage.loadArchivedPhones(),
             apiConfig = storage.loadApiConfig(),
             appPrefs = storage.loadAppPrefs(),
             apkConfig = storage.loadApkConfig(),
-            credit = storage.loadCredit()
+            credit = initialCredit,
+            creditDisplay = initialCredit.toString()
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -60,15 +63,119 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         SmsNotifier.ensureChannel(application)
-        clearStaleAlerts()
-    }
-
-    private fun clearStaleAlerts() {
-        val unread = _state.value.messages.filter { !it.isOutgoing && !it.read }.map { normalizePhone(it.phone) }.toSet()
-        SmsNotifier.clearStale(getApplication(), unread)
+        val cfg = _state.value.apiConfig
+        if (!cfg.demoMode && cfg.username.isNotBlank() && cfg.password.isNotBlank()) {
+            refreshCredit(silent = true)
+            syncAllMessages(silentIfEmpty = true)
+        }
     }
 
     private fun nowTime(): String = timeFormat.format(Date())
+
+    private fun JsonObject.getIgnoreCase(key: String): JsonElement? {
+        for ((k, v) in entrySet()) {
+            if (k.equals(key, ignoreCase = true)) return v
+        }
+        return null
+    }
+
+    private fun JsonObject.getStringAny(vararg keys: String): String {
+        for (k in keys) {
+            val el = getIgnoreCase(k)
+            if (el != null && !el.isJsonNull) {
+                val s = runCatching { el.asString }.getOrNull()
+                if (!s.isNullOrBlank()) return s.trim()
+            }
+        }
+        return ""
+    }
+
+    private fun JsonObject.getIntAny(vararg keys: String): Int? {
+        for (k in keys) {
+            val el = getIgnoreCase(k)
+            if (el != null && !el.isJsonNull) {
+                val v = runCatching { el.asString.trim().toIntOrNull() }.getOrNull()
+                if (v != null) return v
+            }
+        }
+        return null
+    }
+
+    private fun parseCreditValue(raw: String): Int? {
+        val cleaned = raw
+            .replace(",", "")
+            .replace("،", "")
+            .trim()
+            .replace(Regex("[^0-9.-]"), "")
+        return cleaned.toDoubleOrNull()?.toInt()
+    }
+
+    private fun extractMessagesArray(resp: JsonObject): JsonArray? {
+        val candidateKeys = listOf("Data", "Messages", "data", "messages", "Value", "value")
+        for (k in candidateKeys) {
+            val el = resp.getIgnoreCase(k) ?: continue
+            if (el.isJsonNull) continue
+            if (el.isJsonArray) return el.asJsonArray
+            if (el.isJsonPrimitive && el.asJsonPrimitive.isString) {
+                val str = el.asString.trim()
+                if (str.startsWith("[")) {
+                    val parsed = runCatching { JsonParser.parseString(str) }.getOrNull()
+                    if (parsed != null && parsed.isJsonArray) return parsed.asJsonArray
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parsePanelMessage(obj: JsonObject, fallbackIsOutgoing: Boolean, senderLine: String): SmsMessage? {
+        val body = obj.getStringAny("Body", "Message", "Text", "body", "text")
+        if (body.isBlank()) return null
+
+        val msgType = obj.getIntAny("Type", "Location", "IsSent")
+        val isOutgoing = when {
+            msgType == 2 -> true
+            msgType == 1 -> false
+            else -> fallbackIsOutgoing
+        }
+
+        val peerRaw = if (isOutgoing) {
+            obj.getStringAny("Receiver", "To", "Mobile", "Recipient", "Sender")
+        } else {
+            obj.getStringAny("Sender", "From", "Mobile", "Receiver")
+        }
+        val peerPhone = normalizePhone(peerRaw)
+        if (peerPhone.isBlank()) return null
+
+        val recId = obj.getStringAny("MsgID", "RecID", "RecId", "ID", "Id")
+        val rawDate = obj.getStringAny("SendDate", "Date", "InsertDate", "CreateDate")
+        val displayTime = if (rawDate.isNotBlank()) {
+            // Try showing HH:mm or concise date string from panel
+            val match = Regex("\\b(\\d{1,2}:\\d{2})\\b").find(rawDate)
+            match?.value ?: rawDate.take(10)
+        } else {
+            nowTime()
+        }
+        val displayDate = if (rawDate.isNotBlank()) rawDate.take(10) else "پنل"
+
+        val idKey = if (recId.isNotBlank()) {
+            "${if (isOutgoing) "out" else "in"}_$recId"
+        } else {
+            "${if (isOutgoing) "out" else "in"}_${peerPhone}_${body.hashCode()}_${rawDate.hashCode()}"
+        }
+
+        return SmsMessage(
+            id = idKey,
+            phone = peerPhone,
+            isOutgoing = isOutgoing,
+            text = body,
+            time = displayTime,
+            date = displayDate,
+            status = if (isOutgoing) "delivered" else "delivered",
+            recId = recId,
+            line = obj.getStringAny("LineNumber", "From").ifBlank { senderLine },
+            read = isOutgoing || _state.value.activePhone == peerPhone
+        )
+    }
 
     fun clearStatusMessage() {
         _state.update { it.copy(statusMessage = null) }
@@ -83,7 +190,6 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val st = _state.value
         val grouped = LinkedHashMap<String, MutableList<SmsMessage>>()
         st.messages.forEach { msg ->
-            if (filter == "out" && !msg.isOutgoing || filter == "in" && msg.isOutgoing) return@forEach
             val p = normalizePhone(msg.phone)
             grouped.getOrPut(p) { mutableListOf() }.add(msg)
         }
@@ -116,7 +222,6 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         storage.saveMessages(updated)
         _state.update { it.copy(activePhone = p, messages = updated) }
-        clearStaleAlerts()
     }
 
     fun closeChat() {
@@ -156,7 +261,6 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val clean = normalizePhone(phone)
         val updatedMessages = _state.value.messages.filterNot { normalizePhone(it.phone) == clean }
         val updatedArchived = _state.value.archivedPhones - clean
-        SmsNotifier.clearStale(getApplication(), updatedMessages.filter { !it.isOutgoing && !it.read }.map { normalizePhone(it.phone) }.toSet())
         storage.saveMessages(updatedMessages)
         storage.saveArchivedPhones(updatedArchived)
         _state.update {
@@ -205,7 +309,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(contacts = updated, statusMessage = "مخاطب حذف شد.") }
     }
 
-    private fun notifyIncomingIfEnabled(phone: String, body: String, test: Boolean = false) {
+    private fun notifyIncomingIfEnabled(phone: String, body: String) {
         val p = _state.value.appPrefs
         if (!p.notificationsEnabled) return
         val senderTitle = getContactForPhone(phone)?.name ?: phone
@@ -215,7 +319,6 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             phone = phone,
             body = body,
             soundEnabled = p.soundEnabled,
-            test = test,
             vibrateEnabled = p.vibrateEnabled
         )
     }
@@ -240,10 +343,10 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             read = true
         )
         val nextMsgs = _state.value.messages + newMsg
-        val nextCredit = if (apiCfg.demoMode) (_state.value.credit - parts).coerceAtLeast(0) else _state.value.credit
+        val nextCredit = (_state.value.credit - parts).coerceAtLeast(0)
         storage.saveMessages(nextMsgs)
         storage.saveCredit(nextCredit)
-        _state.update { it.copy(messages = nextMsgs, credit = nextCredit) }
+        _state.update { it.copy(messages = nextMsgs, credit = nextCredit, creditDisplay = nextCredit.toString()) }
 
         viewModelScope.launch {
             if (apiCfg.demoMode || apiCfg.username.isBlank() || apiCfg.password.isBlank()) {
@@ -261,14 +364,14 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                         text = body
                     )
                 }.onSuccess { resp ->
-                    val retStatus = resp.get("RetStatus")?.asInt ?: 0
-                    val value = resp.get("Value")?.asString ?: ""
+                    val retStatus = resp.getIntAny("RetStatus", "retStatus") ?: 0
+                    val value = resp.getStringAny("Value", "value")
                     if (retStatus == 1) {
                         updateMessageStatus(msgId, "sent", value)
-                        _state.update { it.copy(panelCredit = null) }
+                        refreshCredit(silent = true)
                     } else {
                         updateMessageStatus(msgId, "failed", value)
-                        _state.update { it.copy(statusMessage = "خطای پنل: ${resp.get("StrRetStatus")?.asString ?: value}") }
+                        _state.update { it.copy(statusMessage = "خطای پنل: ${resp.getStringAny("StrRetStatus", "strRetStatus").ifBlank { value }}") }
                     }
                 }.onFailure { err ->
                     updateMessageStatus(msgId, "failed", "")
@@ -286,41 +389,55 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(messages = updated) }
     }
 
-    private var sentJob: kotlinx.coroutines.Job? = null
-    private fun syncSent(cfg: ApiConfig, silent: Boolean) {
-        if (sentJob?.isActive == true) return
-        sentJob = viewModelScope.launch {
-            try {
-                val rows = PanelSoap.sent(cfg)
-                if (_state.value.apiConfig != cfg) return@launch
-                val existing = _state.value.messages
-                val seen = existing.filter { it.isOutgoing && it.panelOwner == cfg.username }
-                    .map { it.panelMsgId to normalizePhone(it.phone) }.toMutableSet()
-                val added = mutableListOf<SmsMessage>()
-                var missing = 0
-                for (row in rows) {
-                    val phones = row.receiver.split(',', ';', '،', '\n').map { normalizePhone(it) }.filter { it.isNotBlank() }
-                    if (phones.isEmpty()) missing++
-                    for (phone in phones) {
-                        if (!seen.add(row.id to phone)) continue
-                        added.add(SmsMessage(id = "out_${row.id}_$phone", phone = phone, isOutgoing = true,
-                            text = row.body, time = row.date.substringAfter('T', "").take(5), date = row.date.take(10),
-                            status = "sent", line = row.sender, read = true, panelMsgId = row.id, panelOwner = cfg.username))
+    fun refreshCredit(silent: Boolean = false) {
+        val cfg = _state.value.apiConfig
+        if (cfg.demoMode) {
+            if (!silent) {
+                _state.update { it.copy(statusMessage = "تست حالت دمو موفق بود (اعتبار: ${it.creditDisplay} پیامک).") }
+            }
+            return
+        }
+        if (cfg.username.isBlank() || cfg.password.isBlank()) {
+            if (!silent) {
+                _state.update { it.copy(statusMessage = "ابتدا نام کاربری و رمز/کلید API را وارد کنید.") }
+            }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                MelipayamakClient.api.getCredit(cfg.username, cfg.password)
+            }.onSuccess { resp ->
+                val rawValue = resp.getStringAny("Value", "value", "Credit", "credit")
+                val ret = resp.getIntAny("RetStatus", "retStatus") ?: -99
+                val parsed = parseCreditValue(rawValue)
+                if (ret == 1 || (ret == -99 && parsed != null)) {
+                    val creditInt = parsed ?: _state.value.credit
+                    val display = rawValue.ifBlank { creditInt.toString() }
+                    storage.saveCredit(creditInt)
+                    _state.update {
+                        it.copy(
+                            credit = creditInt,
+                            creditDisplay = display,
+                            statusMessage = if (silent) it.statusMessage else "اعتبار پنل به‌روز شد: $display"
+                        )
                     }
+                } else if (!silent) {
+                    val msg = resp.getStringAny("StrRetStatus", "strRetStatus").ifBlank { rawValue }
+                    _state.update { it.copy(statusMessage = "خطا در دریافت اعتبار: $msg") }
                 }
-                val merged = existing + added
-                if (added.isNotEmpty()) storage.saveMessages(merged)
-                _state.update { it.copy(messages = merged, statusMessage = if (silent) it.statusMessage else
-                    "ارسالی پنل: ${added.size} پیام جدید" + if (missing > 0) "؛ $missing پیام بدون شماره گیرنده" else "") }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!silent) _state.update { it.copy(statusMessage = "دریافت پیام‌های ارسالی پنل ناموفق بود") }
+            }.onFailure { err ->
+                if (!silent) {
+                    _state.update { it.copy(statusMessage = "خطا در اتصال برای دریافت اعتبار: ${err.localizedMessage}") }
+                }
             }
         }
     }
 
     fun syncIncomingMessages(silentIfEmpty: Boolean = false) {
+        syncAllMessages(silentIfEmpty = silentIfEmpty)
+    }
+
+    fun syncAllMessages(silentIfEmpty: Boolean = false) {
         val cfg = _state.value.apiConfig
         if (cfg.demoMode || cfg.username.isBlank() || cfg.password.isBlank()) {
             if (silentIfEmpty) return
@@ -340,147 +457,110 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             val updated = _state.value.messages + sample
             storage.saveMessages(updated)
             _state.update { it.copy(messages = updated, statusMessage = "یک پیامک دریافتی جدید (دمو) اضافه شد.") }
-            if (_state.value.activePhone != samplePhone) notifyIncomingIfEnabled(samplePhone, sampleBody)
+            notifyIncomingIfEnabled(samplePhone, sampleBody)
             return
         }
 
-        syncSent(cfg, silentIfEmpty)
         viewModelScope.launch {
             _state.update { it.copy(isSyncing = true) }
-            runCatching {
-                MelipayamakClient.api.getMessages(
-                    username = cfg.username,
-                    password = cfg.password,
-                    location = 1,
-                    index = 0,
-                    count = 20,
-                    from = ""
-                )
-            }.onSuccess { resp ->
-                if (_state.value.apiConfig != cfg) return@onSuccess
-                val data = listOf("Data", "Value").mapNotNull { resp.get(it) }.firstOrNull { it.isJsonArray }?.asJsonArray
-                val verified = mutableMapOf<String, Long>()
-                val existingIds = _state.value.messages.map { it.recId }.toSet()
-                val incoming = mutableListOf<SmsMessage>()
-                data?.forEach { elem ->
-                    val obj = elem.asJsonObject
-                    fun field(name: String) = obj.entrySet().firstOrNull { it.key.equals(name, true) }?.value?.takeIf { it.isJsonPrimitive }?.asString
-                    val msgId = field("MsgID")?.toLongOrNull()?.takeIf { it > 0 }
-                    val recId = msgId?.toString() ?: field("RecID") ?: ""
-                    val sender = normalizePhone(field("Sender") ?: "")
-                    val body = field("Body") ?: ""
-                    if (msgId != null) verified[recId] = msgId
-                    if (sender.isNotBlank() && body.isNotBlank() && !existingIds.contains(recId)) {
-                        incoming.add(
-                            SmsMessage(
-                                id = "in_${recId.ifBlank { System.currentTimeMillis().toString() }}",
-                                phone = sender,
-                                isOutgoing = false,
-                                text = body,
-                                time = nowTime(),
-                                status = "delivered",
-                                recId = recId,
-                                line = cfg.senderLine,
-                                read = _state.value.activePhone == sender
-                            )
-                        )
+
+            val newlyAdded = mutableListOf<SmsMessage>()
+            val existingIds = _state.value.messages.map { it.id }.toMutableSet()
+            val existingRecKeys = _state.value.messages
+                .filter { it.recId.isNotBlank() }
+                .map { "${if (it.isOutgoing) "out" else "in"}_${it.recId}" }
+                .toMutableSet()
+
+            var lastError: String? = null
+
+            // Fetch BOTH received (location = 1) AND sent (location = 2) from Melipayamak panel
+            val locations = listOf(1 to false, 2 to true)
+            for ((loc, isOutDefault) in locations) {
+                runCatching {
+                    MelipayamakClient.api.getMessages(
+                        username = cfg.username,
+                        password = cfg.password,
+                        location = loc,
+                        index = 0,
+                        count = 100,
+                        from = ""
+                    )
+                }.onSuccess { resp ->
+                    val arr = extractMessagesArray(resp)
+                    if (arr == null) {
+                        val ret = resp.getIntAny("RetStatus", "retStatus")
+                        if (ret != null && ret != 1) {
+                            lastError = resp.getStringAny("StrRetStatus", "strRetStatus", "Value")
+                        }
+                    } else {
+                        arr.forEach { el ->
+                            if (!el.isJsonObject) return@forEach
+                            val msg = parsePanelMessage(el.asJsonObject, isOutDefault, cfg.senderLine) ?: return@forEach
+                            val recKey = if (msg.recId.isNotBlank()) "${if (msg.isOutgoing) "out" else "in"}_${msg.recId}" else ""
+                            val isDup = existingIds.contains(msg.id) || (recKey.isNotBlank() && existingRecKeys.contains(recKey))
+                            if (!isDup) {
+                                existingIds.add(msg.id)
+                                if (recKey.isNotBlank()) existingRecKeys.add(recKey)
+                                newlyAdded.add(msg)
+                            }
+                        }
                     }
+                }.onFailure { err ->
+                    lastError = err.localizedMessage ?: "خطای شبکه"
                 }
-                val merged = (_state.value.messages + incoming.reversed()).map { m ->
-                    val id = verified[m.recId]
-                    if (id != null && !m.isOutgoing && m.id == "in_$id" && (m.panelOwner == null || m.panelOwner == cfg.username))
-                        m.copy(panelMsgId = id, panelOwner = cfg.username) else m
-                }
+            }
+
+            if (newlyAdded.isNotEmpty()) {
+                val merged = _state.value.messages + newlyAdded.reversed()
                 storage.saveMessages(merged)
+                val inCount = newlyAdded.count { !it.isOutgoing }
+                val outCount = newlyAdded.count { it.isOutgoing }
                 _state.update {
                     it.copy(
                         isSyncing = false,
                         messages = merged,
-                        statusMessage = when {
-                            incoming.isNotEmpty() -> "${incoming.size} پیامک جدید دریافت شد."
-                            silentIfEmpty -> it.statusMessage
-                            else -> "پیامک جدیدی وجود ندارد."
-                        }
+                        statusMessage = "همگام‌سازی انجام شد: $inCount دریافتی و $outCount ارسالی جدید."
                     )
                 }
-                incoming.filterNot { it.read }.distinctBy { it.phone }.forEach { newest ->
-                    notifyIncomingIfEnabled(newest.phone, newest.text)
+                val newestIncoming = newlyAdded.firstOrNull { !it.isOutgoing }
+                if (newestIncoming != null) {
+                    notifyIncomingIfEnabled(newestIncoming.phone, newestIncoming.text)
                 }
-            }.onFailure { err ->
+            } else {
                 _state.update {
                     it.copy(
                         isSyncing = false,
-                        statusMessage = if (silentIfEmpty) it.statusMessage else "خطا در دریافت: ${err.localizedMessage}"
+                        statusMessage = when {
+                            lastError != null && !silentIfEmpty -> "خطا در دریافت از پنل: $lastError"
+                            silentIfEmpty -> it.statusMessage
+                            else -> "پیام جدیدی در پنل پیدا نشد."
+                        }
                     )
                 }
             }
+
+            // Always refresh panel credit after sync
+            refreshCredit(silent = true)
         }
     }
 
     fun sendTestNotification() {
         val samplePhone = "09123456789"
-        notifyIncomingIfEnabled(samplePhone, "این یک اعلان آزمایشی از پیام‌رسان ملی پیامک است.", test = true)
+        notifyIncomingIfEnabled(samplePhone, "این یک اعلان آزمایشی از پیام‌رسان ملی پیامک است.")
         _state.update { it.copy(statusMessage = "اعلان آزمایشی ارسال شد (نوار اعلان گوشی را بررسی کنید).") }
     }
 
-    private val removing = mutableSetOf<Long>()
-    fun removeInbox(msg: SmsMessage) {
-        val cfg = _state.value.apiConfig
-        val id = msg.panelMsgId ?: return
-        if (cfg.demoMode || msg.isOutgoing || msg.panelOwner != cfg.username || msg !in _state.value.messages || !removing.add(id)) return
-        viewModelScope.launch {
-            try {
-                PanelSoap.removeInbox(cfg, id)
-                val next = _state.value.messages.filterNot { it.panelMsgId == id && it.panelOwner == cfg.username && !it.isOutgoing }
-                storage.saveMessages(next)
-                _state.update { it.copy(messages = next, statusMessage = "پیام از صندوق پنل حذف شد") }
-                clearStaleAlerts()
-            } catch (e: Exception) {
-                _state.update { it.copy(statusMessage = "حذف تأیید نشد: ${e.localizedMessage}") }
-            } finally { removing.remove(id) }
-        }
-    }
-
-    private var creditRequest = 0
-    fun testConnection(cfg: ApiConfig) {
-        if (cfg.demoMode) {
-            _state.update { it.copy(statusMessage = "حالت دمو روشن است؛ برای تست واقعی آن را خاموش کنید.") }
-            return
-        }
-        val ticket = ++creditRequest
-        viewModelScope.launch {
-            _state.update { it.copy(isSyncing = true) }
-            runCatching {
-                require(cfg.username.isNotBlank() && cfg.password.isNotBlank()) { "نام کاربری و رمز وب‌سرویس را وارد کنید" }
-                fun amount(raw: String): String {
-                    val n = raw.trim().toBigDecimalOrNull() ?: error("اعتبار نامعتبر")
-                    check(n.signum() >= 0) { "خطای اعتبار: $raw" }
-                    return n.stripTrailingZeros().toPlainString()
-                }
-                val creditVal = runCatching { amount(PanelSoap.credit(cfg)) }.getOrElse {
-                val resp = MelipayamakClient.api.getCredit(mapOf("username" to cfg.username, "password" to cfg.password))
-                fun field(key: String) = resp.get(key)?.takeIf { it.isJsonPrimitive }?.asString
-                val ret = field("RetStatus")
-                check(ret == "1") { "پاسخ پنل (${ret ?: "نامشخص"}): ${field("StrRetStatus") ?: "پاسخ نامعتبر"}" }
-                val value = field("Value") ?: error("اعتبار در پاسخ نیست")
-                    amount(value)
-                }
-                if (ticket != creditRequest) return@launch
-                val saved = _state.value.apiConfig
-                if (!saved.demoMode && saved.username == cfg.username && saved.password == cfg.password) {
-                    _state.update { it.copy(panelCredit = creditVal) }
-                }
-                _state.update { it.copy(isSyncing = false, statusMessage = "اتصال موفق! اعتبار: $creditVal") }
-            }.onFailure { err ->
-                if (ticket == creditRequest) _state.update { it.copy(isSyncing = false, panelCredit = null, statusMessage = "خطا در اتصال: ${err.localizedMessage}") }
-            }
-        }
+    fun testConnection() {
+        refreshCredit(silent = false)
     }
 
     fun saveApiConfig(config: ApiConfig) {
         storage.saveApiConfig(config)
-        _state.update { it.copy(apiConfig = config, panelCredit = null, statusMessage = "تنظیمات وب‌سرویس ذخیره شد.") }
-        if (!config.demoMode && config.username.isNotBlank() && config.password.isNotBlank()) testConnection(config)
+        _state.update { it.copy(apiConfig = config, statusMessage = "تنظیمات وب‌سرویس ذخیره شد.") }
+        if (!config.demoMode && config.username.isNotBlank() && config.password.isNotBlank()) {
+            refreshCredit(silent = false)
+            syncAllMessages(silentIfEmpty = true)
+        }
     }
 
     fun saveAppPrefs(prefs: AppPreferences) {
@@ -499,10 +579,12 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             UiState(
                 contacts = AppStorage.defaultContacts(),
                 messages = AppStorage.defaultMessages(),
+                archivedPhones = emptySet(),
                 apiConfig = ApiConfig(),
                 appPrefs = AppPreferences(),
                 apkConfig = ApkInfoConfig(),
                 credit = 1450,
+                creditDisplay = "1450",
                 statusMessage = "داده‌های نمونه بازنشانی شدند."
             )
         }

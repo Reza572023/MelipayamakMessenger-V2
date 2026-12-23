@@ -19,13 +19,6 @@ object SmsNotifier {
     const val CHANNEL_ID = "melipayamak_incoming_sms"
     const val EXTRA_PHONE = "extra_open_phone"
 
-    fun clearStale(context: Context, unread: Set<String>) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        for (item in manager.activeNotifications) {
-            if (item.tag !in unread) manager.cancel(item.tag, item.id)
-        }
-    }
-
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -47,7 +40,6 @@ object SmsNotifier {
         phone: String,
         body: String,
         soundEnabled: Boolean,
-        test: Boolean,
         vibrateEnabled: Boolean
     ) {
         ensureChannel(context)
@@ -95,11 +87,7 @@ object SmsNotifier {
         }
 
         runCatching {
-            val manager = NotificationManagerCompat.from(context)
-            if (test) {
-                manager.notify("test", 2, builder.setTimeoutAfter(5000L).build())
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ manager.cancel("test", 2) }, 5000L)
-            } else manager.notify(phone, 1, builder.build())
+            NotificationManagerCompat.from(context).notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), builder.build())
         }
     }
 }

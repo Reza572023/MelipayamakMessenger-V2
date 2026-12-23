@@ -85,11 +85,6 @@ fun MelipayamakApp(
     onConsumedOpenPhone: () -> Unit = {}
 ) {
     val state by vm.state.collectAsState()
-    val balance = if (state.apiConfig.demoMode) "${state.credit} پیامک (دمو)" else state.panelCredit ?: "استعلام نشده"
-    LaunchedEffect(Unit) {
-        val cfg = state.apiConfig
-        if (!cfg.demoMode && cfg.username.isNotBlank() && cfg.password.isNotBlank()) vm.testConnection(cfg)
-    }
     var currentTab by remember { mutableStateOf(0) } // 0=Chats, 1=Contacts, 2=Settings
     var showNewSmsDialog by remember { mutableStateOf(false) }
     var editingContact by remember { mutableStateOf<Contact?>(null) }
@@ -208,8 +203,6 @@ fun MelipayamakApp(
                         if (isThreadArchived) vm.unarchiveConversation(activePhone)
                         else vm.archiveConversation(activePhone)
                     },
-                    panel = state.apiConfig,
-                    onRemoveInbox = vm::removeInbox,
                     onDeleteConversation = { vm.deleteConversation(activePhone) }
                 )
             } else {
@@ -218,7 +211,7 @@ fun MelipayamakApp(
                         vm = vm,
                         appName = state.apkConfig.appName,
                         senderLine = state.apiConfig.senderLine,
-                        credit = balance,
+                        creditDisplay = state.creditDisplay,
                         fontSizeSp = fontSizeSp,
                         archivedCount = state.archivedPhones.size,
                         isSyncing = state.isSyncing,
@@ -239,11 +232,11 @@ fun MelipayamakApp(
                         apiConfig = state.apiConfig,
                         appPrefs = state.appPrefs,
                         apkConfig = state.apkConfig,
-                        credit = balance,
+                        creditDisplay = state.creditDisplay,
                         onSaveApi = { vm.saveApiConfig(it) },
                         onUpdateAppPrefs = { vm.saveAppPrefs(it) },
                         onSaveApk = { vm.saveApkConfig(it) },
-                        onTestConnection = { vm.testConnection(it) },
+                        onTestConnection = { vm.testConnection() },
                         onTestNotification = { vm.sendTestNotification() },
                         onSyncNow = { vm.syncIncomingMessages(silentIfEmpty = false) },
                         onResetDemo = { vm.resetDemoData() }
@@ -290,7 +283,7 @@ private fun ChatsScreen(
     vm: MessengerViewModel,
     appName: String,
     senderLine: String,
-    credit: String,
+    creditDisplay: String,
     fontSizeSp: Float,
     archivedCount: Int,
     isSyncing: Boolean,
@@ -317,7 +310,7 @@ private fun ChatsScreen(
             title = {
                 Column {
                     Text(appName, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("خط فعال: $senderLine", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f))
+                    Text("خط فعال: $senderLine · اعتبار: $creditDisplay", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f))
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -327,11 +320,10 @@ private fun ChatsScreen(
             ),
             actions = {
                 IconButton(onClick = onSync, enabled = !isSyncing) {
-                    Icon(Icons.Default.Refresh, contentDescription = "همگام‌سازی پیام‌های ارسالی و دریافتی")
+                    Icon(Icons.Default.Refresh, contentDescription = "دریافت پیامک‌های جدید")
                 }
             }
         )
-        Text("اعتبار پنل: $credit", modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
         OutlinedTextField(
             value = search,
@@ -496,14 +488,8 @@ private fun ChatThreadScreen(
     onSend: (String) -> Unit,
     onSaveContactClick: () -> Unit,
     onToggleArchive: () -> Unit,
-    panel: ApiConfig,
-    onRemoveInbox: (SmsMessage) -> Unit,
     onDeleteConversation: () -> Unit
 ) {
-    var selected by remember(panel) { mutableStateOf<SmsMessage?>(null) }
-    selected?.let { item ->
-        MessagePanelDialog(item, panel, onRemoveInbox) { selected = null }
-    }
     var draft by remember { mutableStateOf("") }
     var showMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -590,7 +576,7 @@ private fun ChatThreadScreen(
                             bottomEnd = if (msg.isOutgoing) 4.dp else 16.dp
                         ),
                         shadowElevation = 1.dp,
-                        modifier = Modifier.widthIn(max = 300.dp).clickable { selected = msg }
+                        modifier = Modifier.widthIn(max = 300.dp)
                     ) {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Text(
@@ -768,11 +754,11 @@ private fun SettingsScreen(
     apiConfig: ApiConfig,
     appPrefs: AppPreferences,
     apkConfig: ApkInfoConfig,
-    credit: String,
+    creditDisplay: String,
     onSaveApi: (ApiConfig) -> Unit,
     onUpdateAppPrefs: (AppPreferences) -> Unit,
     onSaveApk: (ApkInfoConfig) -> Unit,
-    onTestConnection: (ApiConfig) -> Unit,
+    onTestConnection: () -> Unit,
     onTestNotification: () -> Unit,
     onSyncNow: () -> Unit,
     onResetDemo: () -> Unit
@@ -783,7 +769,6 @@ private fun SettingsScreen(
     var line by remember(apiConfig) { mutableStateOf(apiConfig.senderLine) }
     var bodyId by remember(apiConfig) { mutableStateOf(apiConfig.defaultBodyId) }
     var pollSec by remember(apiConfig) { mutableStateOf(apiConfig.pollIntervalSeconds) }
-    val browser = androidx.compose.ui.platform.LocalUriHandler.current
     var demoMode by remember(apiConfig) { mutableStateOf(apiConfig.demoMode) }
 
     var appName by remember(apkConfig) { mutableStateOf(apkConfig.appName) }
@@ -880,15 +865,7 @@ private fun SettingsScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("اتصال به وب‌سرویس ملی پیامک", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    if (demoMode == apiConfig.demoMode && username.trim() == apiConfig.username && password.trim() == apiConfig.password) {
-                        Text("آخرین اعتبار: $credit", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                    }
-                    if (!demoMode) {
-                        Text("واحد اعتبار طبق تنظیمات پنل است. پس از شارژ، تست اتصال را بزنید.", fontSize = 12.sp)
-                        OutlinedButton(onClick = { browser.openUri("https://login.melipayamak.com/") }) {
-                            Text("ورود به پنل برای شارژ")
-                        }
-                    }
+                    Text("اعتبار فعلی پنل: $creditDisplay", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("حالت شبیه‌ساز (بدون ارسال واقعی)", fontSize = 13.sp)
@@ -912,7 +889,7 @@ private fun SettingsScreen(
                     OutlinedTextField(value = line, onValueChange = { line = it }, label = { Text("شماره خط فرستنده") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = bodyId, onValueChange = { bodyId = it }, label = { Text("کد پترن پیش‌فرض (bodyId)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                    Text("بازه بررسی خودکار ارسالی و دریافتی:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("بازه بررسی خودکار پیامک دریافتی:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(pollOptions) { (sec, label) ->
                             FilterChip(
@@ -939,14 +916,12 @@ private fun SettingsScreen(
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("ذخیره تنظیمات") }
-                        OutlinedButton(onClick = {
-                            onTestConnection(apiConfig.copy(username = username.trim(), password = password.trim(), demoMode = demoMode))
-                        }, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = onTestConnection, modifier = Modifier.weight(1f)) {
                             Text("تست اتصال")
                         }
                     }
                     OutlinedButton(onClick = onSyncNow, modifier = Modifier.fillMaxWidth()) {
-                        Text("همگام‌سازی ارسالی و دریافتی")
+                        Text("همگام‌سازی دریافتی، ارسالی و اعتبار")
                     }
                 }
             }

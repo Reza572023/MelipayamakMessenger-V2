@@ -52,8 +52,12 @@ interface MelipayamakApi {
         @Field("recId") recId: Long
     ): JsonObject
 
+    @FormUrlEncoded
     @POST("GetCredit")
-    suspend fun getCredit(@retrofit2.http.Body credentials: Map<String, String>): JsonObject
+    suspend fun getCredit(
+        @Field("username") username: String,
+        @Field("password") password: String
+    ): JsonObject
 
     @FormUrlEncoded
     @POST("GetUserNumbers")

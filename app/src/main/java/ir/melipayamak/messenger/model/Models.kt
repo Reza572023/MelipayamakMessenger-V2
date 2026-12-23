@@ -19,9 +19,7 @@ data class SmsMessage(
     val status: String = "delivered", // sending, sent, delivered, failed
     val recId: String = "",
     val line: String = "",
-    val read: Boolean = true,
-    val panelMsgId: Long? = null,
-    val panelOwner: String? = null
+    val read: Boolean = true
 )
 
 data class ApiConfig(
@@ -43,8 +41,8 @@ data class AppPreferences(
 data class ApkInfoConfig(
     val appName: String = "ملی‌مسنجر",
     val packageName: String = "ir.melipayamak.messenger",
-    val versionName: String = "1.3.0",
-    val versionCode: Int = 4,
+    val versionName: String = "1.4.0",
+    val versionCode: Int = 5,
     val minSdk: Int = 24,
     val targetSdk: Int = 34
 )
