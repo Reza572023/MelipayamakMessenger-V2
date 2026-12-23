@@ -31,6 +31,7 @@ data class UiState(
     val apiConfig: ApiConfig = ApiConfig(),
     val appPrefs: AppPreferences = AppPreferences(),
     val apkConfig: ApkInfoConfig = ApkInfoConfig(),
+    val panelCredit: String? = null,
     val credit: Int = 1450,
     val activePhone: String? = null,
     val statusMessage: String? = null,
@@ -42,7 +43,9 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _state = MutableStateFlow(
         UiState(
             contacts = storage.loadContacts(),
-            messages = storage.loadMessages(),
+            messages = storage.loadMessages().map { msg ->
+                if (!msg.read && AppStorage.defaultMessages().contains(msg)) msg.copy(read = true) else msg
+            },
             archivedPhones = storage.loadArchivedPhones(),
             apiConfig = storage.loadApiConfig(),
             appPrefs = storage.loadAppPrefs(),
@@ -56,6 +59,12 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         SmsNotifier.ensureChannel(application)
+        clearStaleAlerts()
+    }
+
+    private fun clearStaleAlerts() {
+        val unread = _state.value.messages.filter { !it.isOutgoing && !it.read }.map { normalizePhone(it.phone) }.toSet()
+        SmsNotifier.clearStale(getApplication(), unread)
     }
 
     private fun nowTime(): String = timeFormat.format(Date())
@@ -105,6 +114,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         storage.saveMessages(updated)
         _state.update { it.copy(activePhone = p, messages = updated) }
+        clearStaleAlerts()
     }
 
     fun closeChat() {
@@ -144,6 +154,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val clean = normalizePhone(phone)
         val updatedMessages = _state.value.messages.filterNot { normalizePhone(it.phone) == clean }
         val updatedArchived = _state.value.archivedPhones - clean
+        SmsNotifier.clearStale(getApplication(), updatedMessages.filter { !it.isOutgoing && !it.read }.map { normalizePhone(it.phone) }.toSet())
         storage.saveMessages(updatedMessages)
         storage.saveArchivedPhones(updatedArchived)
         _state.update {
@@ -192,7 +203,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(contacts = updated, statusMessage = "مخاطب حذف شد.") }
     }
 
-    private fun notifyIncomingIfEnabled(phone: String, body: String) {
+    private fun notifyIncomingIfEnabled(phone: String, body: String, test: Boolean = false) {
         val p = _state.value.appPrefs
         if (!p.notificationsEnabled) return
         val senderTitle = getContactForPhone(phone)?.name ?: phone
@@ -202,6 +213,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             phone = phone,
             body = body,
             soundEnabled = p.soundEnabled,
+            test = test,
             vibrateEnabled = p.vibrateEnabled
         )
     }
@@ -226,7 +238,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             read = true
         )
         val nextMsgs = _state.value.messages + newMsg
-        val nextCredit = (_state.value.credit - parts).coerceAtLeast(0)
+        val nextCredit = if (apiCfg.demoMode) (_state.value.credit - parts).coerceAtLeast(0) else _state.value.credit
         storage.saveMessages(nextMsgs)
         storage.saveCredit(nextCredit)
         _state.update { it.copy(messages = nextMsgs, credit = nextCredit) }
@@ -251,6 +263,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                     val value = resp.get("Value")?.asString ?: ""
                     if (retStatus == 1) {
                         updateMessageStatus(msgId, "sent", value)
+                        _state.update { it.copy(panelCredit = null) }
                     } else {
                         updateMessageStatus(msgId, "failed", value)
                         _state.update { it.copy(statusMessage = "خطای پنل: ${resp.get("StrRetStatus")?.asString ?: value}") }
@@ -291,7 +304,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             val updated = _state.value.messages + sample
             storage.saveMessages(updated)
             _state.update { it.copy(messages = updated, statusMessage = "یک پیامک دریافتی جدید (دمو) اضافه شد.") }
-            notifyIncomingIfEnabled(samplePhone, sampleBody)
+            if (_state.value.activePhone != samplePhone) notifyIncomingIfEnabled(samplePhone, sampleBody)
             return
         }
 
@@ -344,8 +357,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     )
                 }
-                if (incoming.isNotEmpty()) {
-                    val newest = incoming.first()
+                incoming.filterNot { it.read }.distinctBy { it.phone }.forEach { newest ->
                     notifyIncomingIfEnabled(newest.phone, newest.text)
                 }
             }.onFailure { err ->
@@ -361,7 +373,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun sendTestNotification() {
         val samplePhone = "09123456789"
-        notifyIncomingIfEnabled(samplePhone, "این یک اعلان آزمایشی از پیام‌رسان ملی پیامک است.")
+        notifyIncomingIfEnabled(samplePhone, "این یک اعلان آزمایشی از پیام‌رسان ملی پیامک است.", test = true)
         _state.update { it.copy(statusMessage = "اعلان آزمایشی ارسال شد (نوار اعلان گوشی را بررسی کنید).") }
     }
 
@@ -379,11 +391,10 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                 val ret = field("RetStatus")
                 check(ret == "1") { "پاسخ پنل (${ret ?: "نامشخص"}): ${field("StrRetStatus") ?: "پاسخ نامعتبر"}" }
                 val value = field("Value") ?: error("اعتبار در پاسخ نیست")
-                val creditVal = value.toDoubleOrNull()?.toInt() ?: error("اعتبار نامعتبر")
+                val creditVal = value.trim().toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: error("اعتبار نامعتبر")
                 val saved = _state.value.apiConfig
                 if (!saved.demoMode && saved.username == cfg.username && saved.password == cfg.password) {
-                    storage.saveCredit(creditVal)
-                    _state.update { it.copy(credit = creditVal) }
+                    _state.update { it.copy(panelCredit = creditVal) }
                 }
                 _state.update { it.copy(isSyncing = false, statusMessage = "اتصال موفق! اعتبار: $value") }
             }.onFailure { err ->
@@ -394,7 +405,8 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveApiConfig(config: ApiConfig) {
         storage.saveApiConfig(config)
-        _state.update { it.copy(apiConfig = config, statusMessage = "تنظیمات وب‌سرویس ذخیره شد.") }
+        _state.update { it.copy(apiConfig = config, panelCredit = null, statusMessage = "تنظیمات وب‌سرویس ذخیره شد.") }
+        if (!config.demoMode && config.username.isNotBlank() && config.password.isNotBlank()) testConnection(config)
     }
 
     fun saveAppPrefs(prefs: AppPreferences) {

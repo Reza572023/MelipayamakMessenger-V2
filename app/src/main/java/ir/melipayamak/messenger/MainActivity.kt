@@ -85,6 +85,11 @@ fun MelipayamakApp(
     onConsumedOpenPhone: () -> Unit = {}
 ) {
     val state by vm.state.collectAsState()
+    val balance = if (state.apiConfig.demoMode) "${state.credit} پیامک (دمو)" else state.panelCredit ?: "استعلام نشده"
+    LaunchedEffect(Unit) {
+        val cfg = state.apiConfig
+        if (!cfg.demoMode && cfg.username.isNotBlank() && cfg.password.isNotBlank()) vm.testConnection(cfg)
+    }
     var currentTab by remember { mutableStateOf(0) } // 0=Chats, 1=Contacts, 2=Settings
     var showNewSmsDialog by remember { mutableStateOf(false) }
     var editingContact by remember { mutableStateOf<Contact?>(null) }
@@ -211,7 +216,7 @@ fun MelipayamakApp(
                         vm = vm,
                         appName = state.apkConfig.appName,
                         senderLine = state.apiConfig.senderLine,
-                        credit = state.credit,
+                        credit = balance,
                         fontSizeSp = fontSizeSp,
                         archivedCount = state.archivedPhones.size,
                         isSyncing = state.isSyncing,
@@ -232,7 +237,7 @@ fun MelipayamakApp(
                         apiConfig = state.apiConfig,
                         appPrefs = state.appPrefs,
                         apkConfig = state.apkConfig,
-                        credit = state.credit,
+                        credit = balance,
                         onSaveApi = { vm.saveApiConfig(it) },
                         onUpdateAppPrefs = { vm.saveAppPrefs(it) },
                         onSaveApk = { vm.saveApkConfig(it) },
@@ -283,7 +288,7 @@ private fun ChatsScreen(
     vm: MessengerViewModel,
     appName: String,
     senderLine: String,
-    credit: Int,
+    credit: String,
     fontSizeSp: Float,
     archivedCount: Int,
     isSyncing: Boolean,
@@ -754,7 +759,7 @@ private fun SettingsScreen(
     apiConfig: ApiConfig,
     appPrefs: AppPreferences,
     apkConfig: ApkInfoConfig,
-    credit: Int,
+    credit: String,
     onSaveApi: (ApiConfig) -> Unit,
     onUpdateAppPrefs: (AppPreferences) -> Unit,
     onSaveApk: (ApkInfoConfig) -> Unit,
@@ -769,6 +774,7 @@ private fun SettingsScreen(
     var line by remember(apiConfig) { mutableStateOf(apiConfig.senderLine) }
     var bodyId by remember(apiConfig) { mutableStateOf(apiConfig.defaultBodyId) }
     var pollSec by remember(apiConfig) { mutableStateOf(apiConfig.pollIntervalSeconds) }
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
     var demoMode by remember(apiConfig) { mutableStateOf(apiConfig.demoMode) }
 
     var appName by remember(apkConfig) { mutableStateOf(apkConfig.appName) }
@@ -865,7 +871,15 @@ private fun SettingsScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("اتصال به وب‌سرویس ملی پیامک", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("اعتبار فعلی: $credit پیامک", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    if (demoMode == apiConfig.demoMode && username.trim() == apiConfig.username && password.trim() == apiConfig.password) {
+                        Text("آخرین اعتبار: $credit", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (!demoMode) {
+                        Text("واحد اعتبار طبق تنظیمات پنل است. پس از شارژ، تست اتصال را بزنید.", fontSize = 12.sp)
+                        OutlinedButton(onClick = { browser.openUri("https://login.melipayamak.com/") }) {
+                            Text("ورود به پنل برای شارژ")
+                        }
+                    }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("حالت شبیه‌ساز (بدون ارسال واقعی)", fontSize = 13.sp)
