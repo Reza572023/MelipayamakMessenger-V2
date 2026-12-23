@@ -36,7 +36,9 @@ data class UiState(
     val appPrefs: AppPreferences = AppPreferences(),
     val apkConfig: ApkInfoConfig = ApkInfoConfig(),
     val credit: Int = 1450,
-    val creditDisplay: String = "1450",
+    val creditDisplay: String = "1,450",
+    val basePriceDisplay: String? = null,
+    val rialBalanceDisplay: String? = null,
     val activePhone: String? = null,
     val statusMessage: String? = null,
     val isSyncing: Boolean = false
@@ -432,11 +434,36 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                     val creditInt = parsedDouble?.toInt() ?: _state.value.credit
                     val display = parsedDouble?.let { formatCreditDisplay(it) } ?: creditInt.toString()
                     storage.saveCredit(creditInt)
+                    // Also fetch GetBasePrice (Rial tariff per SMS) to compute approximate Rial balance
+                    val basePriceDouble = runCatching {
+                        val bpResp = MelipayamakClient.api.getBasePrice(cfg.username, cfg.password)
+                        val bpRaw = bpResp.getStringAny("Value", "value", "Price", "price")
+                        val bpRet = bpResp.getIntAny("RetStatus", "retStatus") ?: -99
+                        val bpVal = parseCreditDouble(bpRaw)
+                        if ((bpRet == 1 || bpRet == -99) && bpVal != null && bpVal > 0.0) bpVal else null
+                    }.getOrNull()
+
+                    val rialDisp = if (basePriceDouble != null && parsedDouble != null) {
+                        val rialTotal = kotlin.math.round(parsedDouble * basePriceDouble).toLong()
+                        String.format(Locale.US, "%,d ریال", rialTotal)
+                    } else {
+                        null
+                    }
+                    val bpDisp = basePriceDouble?.let { formatCreditDisplay(it) + " ریال" }
+
+                    val summaryText = if (rialDisp != null) {
+                        "اعتبار: $display پیامک (≈ $rialDisp)"
+                    } else {
+                        "اعتبار پنل به‌روز شد: $display پیامک"
+                    }
+
                     _state.update {
                         it.copy(
                             credit = creditInt,
                             creditDisplay = display,
-                            statusMessage = if (silent) it.statusMessage else "اعتبار پنل به‌روز شد: $display"
+                            basePriceDisplay = bpDisp,
+                            rialBalanceDisplay = rialDisp,
+                            statusMessage = if (silent) it.statusMessage else summaryText
                         )
                     }
                 } else if (!silent) {
