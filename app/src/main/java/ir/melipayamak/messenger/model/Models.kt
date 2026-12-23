@@ -19,7 +19,9 @@ data class SmsMessage(
     val status: String = "delivered", // sending, sent, delivered, failed
     val recId: String = "",
     val line: String = "",
-    val read: Boolean = true
+    val read: Boolean = true,
+    val panelMsgId: Long? = null,
+    val panelOwner: String? = null
 )
 
 data class ApiConfig(

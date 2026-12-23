@@ -12,6 +12,7 @@ import ir.melipayamak.messenger.model.ConversationSummary
 import ir.melipayamak.messenger.model.SmsMessage
 import ir.melipayamak.messenger.model.calcSmsParts
 import ir.melipayamak.messenger.model.normalizePhone
+import ir.melipayamak.messenger.network.PanelSoap
 import ir.melipayamak.messenger.network.MelipayamakClient
 import ir.melipayamak.messenger.notify.SmsNotifier
 import kotlinx.coroutines.delay
@@ -320,14 +321,19 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                     from = ""
                 )
             }.onSuccess { resp ->
-                val data = resp.getAsJsonArray("Data")
+                if (_state.value.apiConfig != cfg) return@onSuccess
+                val data = listOf("Data", "Value").mapNotNull { resp.get(it) }.firstOrNull { it.isJsonArray }?.asJsonArray
+                val verified = mutableMapOf<String, Long>()
                 val existingIds = _state.value.messages.map { it.recId }.toSet()
                 val incoming = mutableListOf<SmsMessage>()
                 data?.forEach { elem ->
                     val obj = elem.asJsonObject
-                    val recId = obj.get("MsgID")?.asString ?: obj.get("RecID")?.asString ?: ""
-                    val sender = normalizePhone(obj.get("Sender")?.asString ?: "")
-                    val body = obj.get("Body")?.asString ?: ""
+                    fun field(name: String) = obj.entrySet().firstOrNull { it.key.equals(name, true) }?.value?.takeIf { it.isJsonPrimitive }?.asString
+                    val msgId = field("MsgID")?.toLongOrNull()?.takeIf { it > 0 }
+                    val recId = msgId?.toString() ?: field("RecID") ?: ""
+                    val sender = normalizePhone(field("Sender") ?: "")
+                    val body = field("Body") ?: ""
+                    if (msgId != null) verified[recId] = msgId
                     if (sender.isNotBlank() && body.isNotBlank() && !existingIds.contains(recId)) {
                         incoming.add(
                             SmsMessage(
@@ -344,7 +350,11 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                 }
-                val merged = _state.value.messages + incoming.reversed()
+                val merged = (_state.value.messages + incoming.reversed()).map { m ->
+                    val id = verified[m.recId]
+                    if (id != null && !m.isOutgoing && m.id == "in_$id" && (m.panelOwner == null || m.panelOwner == cfg.username))
+                        m.copy(panelMsgId = id, panelOwner = cfg.username) else m
+                }
                 storage.saveMessages(merged)
                 _state.update {
                     it.copy(
@@ -377,28 +387,64 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(statusMessage = "اعلان آزمایشی ارسال شد (نوار اعلان گوشی را بررسی کنید).") }
     }
 
+    private val removing = mutableSetOf<Long>()
+    fun removeInbox(msg: SmsMessage) {
+        val cfg = _state.value.apiConfig
+        val id = msg.panelMsgId ?: return
+        if (cfg.demoMode || msg.isOutgoing || msg.panelOwner != cfg.username || msg !in _state.value.messages || !removing.add(id)) return
+        viewModelScope.launch {
+            try {
+                PanelSoap.removeInbox(cfg, id)
+                val next = _state.value.messages.filterNot { it.panelMsgId == id && it.panelOwner == cfg.username && !it.isOutgoing }
+                storage.saveMessages(next)
+                _state.update { it.copy(messages = next, statusMessage = "پیام از صندوق پنل حذف شد") }
+                clearStaleAlerts()
+            } catch (e: Exception) {
+                _state.update { it.copy(statusMessage = "حذف تأیید نشد: ${e.localizedMessage}") }
+            } finally { removing.remove(id) }
+        }
+    }
+
+    private var creditRequest = 0
     fun testConnection(cfg: ApiConfig) {
         if (cfg.demoMode) {
             _state.update { it.copy(statusMessage = "حالت دمو روشن است؛ برای تست واقعی آن را خاموش کنید.") }
             return
         }
+        val ticket = ++creditRequest
         viewModelScope.launch {
             _state.update { it.copy(isSyncing = true) }
             runCatching {
                 require(cfg.username.isNotBlank() && cfg.password.isNotBlank()) { "نام کاربری و رمز وب‌سرویس را وارد کنید" }
+                fun amount(raw: String): String {
+                    val n = raw.trim().toBigDecimalOrNull() ?: error("اعتبار نامعتبر")
+                    check(n.signum() >= 0) { "خطای اعتبار: $raw" }
+                    return n.stripTrailingZeros().toPlainString()
+                }
+                val a = runCatching { amount(PanelSoap.credit(cfg)) }.getOrNull()
+                val rest = runCatching {
                 val resp = MelipayamakClient.api.getCredit(mapOf("username" to cfg.username, "password" to cfg.password))
                 fun field(key: String) = resp.get(key)?.takeIf { it.isJsonPrimitive }?.asString
                 val ret = field("RetStatus")
                 check(ret == "1") { "پاسخ پنل (${ret ?: "نامشخص"}): ${field("StrRetStatus") ?: "پاسخ نامعتبر"}" }
                 val value = field("Value") ?: error("اعتبار در پاسخ نیست")
-                val creditVal = value.trim().toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: error("اعتبار نامعتبر")
+                    amount(value)
+                }
+                val b = rest.getOrNull()
+                val creditVal = when {
+                    a == null -> "REST: ${rest.getOrThrow()}"
+                    b == null -> "SOAP: $a"
+                    a == b -> a
+                    else -> "SOAP: $a | REST: $b"
+                }
+                if (ticket != creditRequest) return@launch
                 val saved = _state.value.apiConfig
                 if (!saved.demoMode && saved.username == cfg.username && saved.password == cfg.password) {
                     _state.update { it.copy(panelCredit = creditVal) }
                 }
-                _state.update { it.copy(isSyncing = false, statusMessage = "اتصال موفق! اعتبار: $value") }
+                _state.update { it.copy(isSyncing = false, statusMessage = "اتصال موفق! اعتبار: $creditVal") }
             }.onFailure { err ->
-                _state.update { it.copy(isSyncing = false, statusMessage = "خطا در اتصال: ${err.localizedMessage}") }
+                if (ticket == creditRequest) _state.update { it.copy(isSyncing = false, panelCredit = null, statusMessage = "خطا در اتصال: ${err.localizedMessage}") }
             }
         }
     }

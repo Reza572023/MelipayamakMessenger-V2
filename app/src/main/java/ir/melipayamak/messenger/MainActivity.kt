@@ -208,6 +208,8 @@ fun MelipayamakApp(
                         if (isThreadArchived) vm.unarchiveConversation(activePhone)
                         else vm.archiveConversation(activePhone)
                     },
+                    panel = state.apiConfig,
+                    onRemoveInbox = vm::removeInbox,
                     onDeleteConversation = { vm.deleteConversation(activePhone) }
                 )
             } else {
@@ -493,8 +495,14 @@ private fun ChatThreadScreen(
     onSend: (String) -> Unit,
     onSaveContactClick: () -> Unit,
     onToggleArchive: () -> Unit,
+    panel: ApiConfig,
+    onRemoveInbox: (SmsMessage) -> Unit,
     onDeleteConversation: () -> Unit
 ) {
+    var selected by remember(panel) { mutableStateOf<SmsMessage?>(null) }
+    selected?.let { item ->
+        MessagePanelDialog(item, panel, onRemoveInbox) { selected = null }
+    }
     var draft by remember { mutableStateOf("") }
     var showMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -581,7 +589,7 @@ private fun ChatThreadScreen(
                             bottomEnd = if (msg.isOutgoing) 4.dp else 16.dp
                         ),
                         shadowElevation = 1.dp,
-                        modifier = Modifier.widthIn(max = 300.dp)
+                        modifier = Modifier.widthIn(max = 300.dp).clickable { selected = msg }
                     ) {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Text(
