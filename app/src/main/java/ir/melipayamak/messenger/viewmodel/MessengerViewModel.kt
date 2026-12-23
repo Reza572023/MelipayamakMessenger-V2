@@ -37,8 +37,6 @@ data class UiState(
     val apkConfig: ApkInfoConfig = ApkInfoConfig(),
     val credit: Int = 1450,
     val creditDisplay: String = "1,450",
-    val basePriceDisplay: String? = null,
-    val rialBalanceDisplay: String? = null,
     val activePhone: String? = null,
     val statusMessage: String? = null,
     val isSyncing: Boolean = false
@@ -65,6 +63,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         SmsNotifier.ensureChannel(application)
+        syncNotificationBadge()
         val cfg = _state.value.apiConfig
         if (!cfg.demoMode && cfg.username.isNotBlank() && cfg.password.isNotBlank()) {
             refreshCredit(silent = true)
@@ -73,6 +72,22 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun nowTime(): String = timeFormat.format(Date())
+
+    private fun unreadVisibleCount(
+        messages: List<SmsMessage> = _state.value.messages,
+        archived: Set<String> = _state.value.archivedPhones
+    ): Int {
+        return messages.count { !it.isOutgoing && !it.read && !archived.contains(normalizePhone(it.phone)) }
+    }
+
+    private fun syncNotificationBadge(
+        messages: List<SmsMessage> = _state.value.messages,
+        archived: Set<String> = _state.value.archivedPhones
+    ) {
+        if (unreadVisibleCount(messages, archived) == 0) {
+            SmsNotifier.cancelAll(getApplication())
+        }
+    }
 
     private fun JsonObject.getIgnoreCase(key: String): JsonElement? {
         for ((k, v) in entrySet()) {
@@ -241,6 +256,8 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             if (normalizePhone(it.phone) == p && !it.isOutgoing && !it.read) it.copy(read = true) else it
         }
         storage.saveMessages(updated)
+        SmsNotifier.cancelForPhone(getApplication(), p)
+        syncNotificationBadge(updated, _state.value.archivedPhones)
         _state.update { it.copy(activePhone = p, messages = updated) }
     }
 
@@ -256,6 +273,8 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val clean = normalizePhone(phone)
         val updated = _state.value.archivedPhones + clean
         storage.saveArchivedPhones(updated)
+        SmsNotifier.cancelForPhone(getApplication(), clean)
+        syncNotificationBadge(_state.value.messages, updated)
         _state.update {
             it.copy(
                 archivedPhones = updated,
@@ -283,6 +302,8 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val updatedArchived = _state.value.archivedPhones - clean
         storage.saveMessages(updatedMessages)
         storage.saveArchivedPhones(updatedArchived)
+        SmsNotifier.cancelForPhone(getApplication(), clean)
+        syncNotificationBadge(updatedMessages, updatedArchived)
         _state.update {
             it.copy(
                 messages = updatedMessages,
@@ -333,13 +354,15 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val p = _state.value.appPrefs
         if (!p.notificationsEnabled) return
         val senderTitle = getContactForPhone(phone)?.name ?: phone
+        val count = unreadVisibleCount().coerceAtLeast(1)
         SmsNotifier.showIncomingNotification(
             context = getApplication(),
             senderTitle = senderTitle,
             phone = phone,
             body = body,
             soundEnabled = p.soundEnabled,
-            vibrateEnabled = p.vibrateEnabled
+            vibrateEnabled = p.vibrateEnabled,
+            unreadCount = count
         )
     }
 
@@ -434,36 +457,11 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                     val creditInt = parsedDouble?.toInt() ?: _state.value.credit
                     val display = parsedDouble?.let { formatCreditDisplay(it) } ?: creditInt.toString()
                     storage.saveCredit(creditInt)
-                    // Also fetch GetBasePrice (Rial tariff per SMS) to compute approximate Rial balance
-                    val basePriceDouble = runCatching {
-                        val bpResp = MelipayamakClient.api.getBasePrice(cfg.username, cfg.password)
-                        val bpRaw = bpResp.getStringAny("Value", "value", "Price", "price")
-                        val bpRet = bpResp.getIntAny("RetStatus", "retStatus") ?: -99
-                        val bpVal = parseCreditDouble(bpRaw)
-                        if ((bpRet == 1 || bpRet == -99) && bpVal != null && bpVal > 0.0) bpVal else null
-                    }.getOrNull()
-
-                    val rialDisp = if (basePriceDouble != null && parsedDouble != null) {
-                        val rialTotal = kotlin.math.round(parsedDouble * basePriceDouble).toLong()
-                        String.format(Locale.US, "%,d ریال", rialTotal)
-                    } else {
-                        null
-                    }
-                    val bpDisp = basePriceDouble?.let { formatCreditDisplay(it) + " ریال" }
-
-                    val summaryText = if (rialDisp != null) {
-                        "اعتبار: $display پیامک (≈ $rialDisp)"
-                    } else {
-                        "اعتبار پنل به‌روز شد: $display پیامک"
-                    }
-
                     _state.update {
                         it.copy(
                             credit = creditInt,
                             creditDisplay = display,
-                            basePriceDisplay = bpDisp,
-                            rialBalanceDisplay = rialDisp,
-                            statusMessage = if (silent) it.statusMessage else summaryText
+                            statusMessage = if (silent) it.statusMessage else "اعتبار پنل به‌روز شد: $display پیامک"
                         )
                     }
                 } else if (!silent) {
@@ -620,6 +618,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun resetDemoData() {
         storage.resetDefaults()
+        SmsNotifier.cancelAll(getApplication())
         _state.update {
             UiState(
                 contacts = AppStorage.defaultContacts(),

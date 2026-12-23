@@ -131,7 +131,11 @@ fun MelipayamakApp(
     }
 
     val activePhone = state.activePhone
-    val unreadTotal = state.messages.count { !it.isOutgoing && !it.read }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val unreadTotal = state.messages.count { !it.isOutgoing && !it.read && !state.archivedPhones.contains(normalizePhone(it.phone)) }
+    LaunchedEffect(unreadTotal) {
+        if (unreadTotal == 0) SmsNotifier.cancelAll(context)
+    }
     val fontSizeSp = state.appPrefs.messageFontSizeSp
 
     Scaffold(
@@ -212,7 +216,6 @@ fun MelipayamakApp(
                         appName = state.apkConfig.appName,
                         senderLine = state.apiConfig.senderLine,
                         creditDisplay = state.creditDisplay,
-                        rialBalanceDisplay = state.rialBalanceDisplay,
                         fontSizeSp = fontSizeSp,
                         archivedCount = state.archivedPhones.size,
                         isSyncing = state.isSyncing,
@@ -234,8 +237,6 @@ fun MelipayamakApp(
                         appPrefs = state.appPrefs,
                         apkConfig = state.apkConfig,
                         creditDisplay = state.creditDisplay,
-                        rialBalanceDisplay = state.rialBalanceDisplay,
-                        basePriceDisplay = state.basePriceDisplay,
                         onSaveApi = { vm.saveApiConfig(it) },
                         onUpdateAppPrefs = { vm.saveAppPrefs(it) },
                         onSaveApk = { vm.saveApkConfig(it) },
@@ -287,7 +288,6 @@ private fun ChatsScreen(
     appName: String,
     senderLine: String,
     creditDisplay: String,
-    rialBalanceDisplay: String?,
     fontSizeSp: Float,
     archivedCount: Int,
     isSyncing: Boolean,
@@ -314,12 +314,7 @@ private fun ChatsScreen(
             title = {
                 Column {
                     Text(appName, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    val creditSubtitle = if (!rialBalanceDisplay.isNullOrBlank()) {
-                        "خط: $senderLine · $creditDisplay پیامک · ≈ $rialBalanceDisplay"
-                    } else {
-                        "خط فعال: $senderLine · اعتبار: $creditDisplay پیامک"
-                    }
-                    Text(creditSubtitle, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f))
+                    Text("خط فعال: $senderLine · اعتبار: $creditDisplay پیامک", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f))
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -764,8 +759,6 @@ private fun SettingsScreen(
     appPrefs: AppPreferences,
     apkConfig: ApkInfoConfig,
     creditDisplay: String,
-    rialBalanceDisplay: String?,
-    basePriceDisplay: String?,
     onSaveApi: (ApiConfig) -> Unit,
     onUpdateAppPrefs: (AppPreferences) -> Unit,
     onSaveApk: (ApkInfoConfig) -> Unit,
@@ -877,13 +870,11 @@ private fun SettingsScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("اتصال به وب‌سرویس ملی پیامک", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text("تعداد پیامک باقی‌مانده: $creditDisplay پیامک", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                    if (!rialBalanceDisplay.isNullOrBlank()) {
-                        Text(
-                            text = "مبلغ ریالی تقریبی حساب: $rialBalanceDisplay" + (if (!basePriceDisplay.isNullOrBlank()) " (تعرفه پایه: $basePriceDisplay)" else ""),
-                            fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
+                    Text(
+                        text = "نکته: در وب‌سرویس REST عمومی ملی پیامک فعلاً فقط تعداد پیامک از متد GetCredit برگردانده می‌شود (متد ریالی دقیق GetUserCredit2 هنوز عمومی نشده است).",
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("حالت شبیه‌ساز (بدون ارسال واقعی)", fontSize = 13.sp)

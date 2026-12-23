@@ -28,6 +28,7 @@ object SmsNotifier {
             ).apply {
                 description = "اعلان دریافت پیامک جدید از پنل ملی پیامک"
                 enableVibration(true)
+                setShowBadge(true)
             }
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
@@ -40,9 +41,15 @@ object SmsNotifier {
         phone: String,
         body: String,
         soundEnabled: Boolean,
-        vibrateEnabled: Boolean
+        vibrateEnabled: Boolean,
+        unreadCount: Int = 1
     ) {
         ensureChannel(context)
+
+        if (unreadCount <= 0) {
+            cancelAll(context)
+            return
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -52,6 +59,7 @@ object SmsNotifier {
             if (!granted) return
         }
 
+        val notifId = phone.hashCode()
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_PHONE, phone)
@@ -59,7 +67,7 @@ object SmsNotifier {
 
         val pendingIntent = PendingIntent.getActivity(
             context,
-            phone.hashCode(),
+            notifId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -72,6 +80,8 @@ object SmsNotifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setNumber(unreadCount)
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
@@ -87,7 +97,19 @@ object SmsNotifier {
         }
 
         runCatching {
-            NotificationManagerCompat.from(context).notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), builder.build())
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        }
+    }
+
+    fun cancelForPhone(context: Context, phone: String) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(phone.hashCode())
+        }
+    }
+
+    fun cancelAll(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancelAll()
         }
     }
 }
