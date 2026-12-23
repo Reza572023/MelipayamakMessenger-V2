@@ -54,7 +54,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             appPrefs = storage.loadAppPrefs(),
             apkConfig = storage.loadApkConfig(),
             credit = initialCredit,
-            creditDisplay = initialCredit.toString()
+            creditDisplay = formatCreditDisplay(initialCredit.toDouble())
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -101,13 +101,31 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         return null
     }
 
-    private fun parseCreditValue(raw: String): Int? {
+    private fun parseCreditDouble(raw: String): Double? {
         val cleaned = raw
             .replace(",", "")
             .replace("،", "")
             .trim()
             .replace(Regex("[^0-9.-]"), "")
-        return cleaned.toDoubleOrNull()?.toInt()
+        return cleaned.toDoubleOrNull()
+    }
+
+    private fun formatCreditDisplay(value: Double): String {
+        val whole = value.toLong()
+        return if (kotlin.math.abs(value - whole) < 0.005) {
+            String.format(Locale.US, "%,d", whole)
+        } else {
+            val rounded = kotlin.math.round(value * 100.0) / 100.0
+            val parts = String.format(Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
+            val dotIdx = parts.indexOf('.')
+            if (dotIdx >= 0) {
+                val intPart = parts.substring(0, dotIdx).toLongOrNull() ?: whole
+                val fracPart = parts.substring(dotIdx + 1)
+                String.format(Locale.US, "%,d", intPart) + "." + fracPart
+            } else {
+                String.format(Locale.US, "%,d", rounded.toLong())
+            }
+        }
     }
 
     private fun extractMessagesArray(resp: JsonObject): JsonArray? {
@@ -346,7 +364,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val nextCredit = (_state.value.credit - parts).coerceAtLeast(0)
         storage.saveMessages(nextMsgs)
         storage.saveCredit(nextCredit)
-        _state.update { it.copy(messages = nextMsgs, credit = nextCredit, creditDisplay = nextCredit.toString()) }
+        _state.update { it.copy(messages = nextMsgs, credit = nextCredit, creditDisplay = formatCreditDisplay(nextCredit.toDouble())) }
 
         viewModelScope.launch {
             if (apiCfg.demoMode || apiCfg.username.isBlank() || apiCfg.password.isBlank()) {
@@ -409,10 +427,10 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             }.onSuccess { resp ->
                 val rawValue = resp.getStringAny("Value", "value", "Credit", "credit")
                 val ret = resp.getIntAny("RetStatus", "retStatus") ?: -99
-                val parsed = parseCreditValue(rawValue)
-                if (ret == 1 || (ret == -99 && parsed != null)) {
-                    val creditInt = parsed ?: _state.value.credit
-                    val display = rawValue.ifBlank { creditInt.toString() }
+                val parsedDouble = parseCreditDouble(rawValue)
+                if (ret == 1 || (ret == -99 && parsedDouble != null)) {
+                    val creditInt = parsedDouble?.toInt() ?: _state.value.credit
+                    val display = parsedDouble?.let { formatCreditDisplay(it) } ?: creditInt.toString()
                     storage.saveCredit(creditInt)
                     _state.update {
                         it.copy(
