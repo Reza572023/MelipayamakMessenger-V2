@@ -317,7 +317,7 @@ private fun ChatsScreen(
             title = {
                 Column {
                     Text(appName, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("خط فعال: $senderLine · اعتبار: $credit", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f))
+                    Text("خط فعال: $senderLine", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f))
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -327,10 +327,11 @@ private fun ChatsScreen(
             ),
             actions = {
                 IconButton(onClick = onSync, enabled = !isSyncing) {
-                    Icon(Icons.Default.Refresh, contentDescription = "دریافت پیامک‌های جدید")
+                    Icon(Icons.Default.Refresh, contentDescription = "همگام‌سازی پیام‌های ارسالی و دریافتی")
                 }
             }
         )
+        Text("اعتبار پنل: $credit", modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
         OutlinedTextField(
             value = search,
@@ -911,7 +912,7 @@ private fun SettingsScreen(
                     OutlinedTextField(value = line, onValueChange = { line = it }, label = { Text("شماره خط فرستنده") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = bodyId, onValueChange = { bodyId = it }, label = { Text("کد پترن پیش‌فرض (bodyId)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                    Text("بازه بررسی خودکار پیامک دریافتی:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("بازه بررسی خودکار ارسالی و دریافتی:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(pollOptions) { (sec, label) ->
                             FilterChip(
@@ -945,7 +946,7 @@ private fun SettingsScreen(
                         }
                     }
                     OutlinedButton(onClick = onSyncNow, modifier = Modifier.fillMaxWidth()) {
-                        Text("دریافت پیامک‌های جدید (GetMessages)")
+                        Text("همگام‌سازی ارسالی و دریافتی")
                     }
                 }
             }

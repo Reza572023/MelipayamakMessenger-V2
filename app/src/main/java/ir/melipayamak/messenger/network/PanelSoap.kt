@@ -18,7 +18,15 @@ object PanelSoap {
     private val http = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(20, TimeUnit.SECONDS).build()
 
-    private suspend fun call(cfg: ApiConfig, method: String, vararg params: Pair<String, String>) = withContext(Dispatchers.IO) {
+    data class Sent(val id: Long, val receiver: String, val sender: String, val body: String, val date: String)
+
+    suspend fun sent(cfg: ApiConfig): List<Sent> {
+        val rows = mutableListOf<Sent>()
+        call(cfg, "GetMessages", "location" to "2", "from" to "", "index" to "0", "count" to "100", sentRows = rows)
+        return rows.sortedBy { it.date }
+    }
+
+    private suspend fun call(cfg: ApiConfig, method: String, vararg params: Pair<String, String>, sentRows: MutableList<Sent>? = null) = withContext(Dispatchers.IO) {
         require(!cfg.demoMode && cfg.username.isNotBlank() && cfg.password.isNotBlank()) { "ابتدا تنظیمات واقعی پنل را ذخیره کنید" }
         val out = StringWriter()
         Xml.newSerializer().apply {
@@ -48,7 +56,20 @@ object PanelSoap {
                 val key = parser.name
                 if (key == "${method}Result" && parser.namespace == ns) {
                     found = true
-                    if (method != "GetMessagesReceptions") return@withContext parser.nextText().trim()
+                    if (sentRows == null && method != "GetMessagesReceptions") return@withContext parser.nextText().trim()
+                } else if (found && key == "MessagesBL" && sentRows != null) {
+                    val fields = mutableMapOf<String, String>()
+                    val depth = parser.depth
+                    while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                        if (parser.eventType == XmlPullParser.END_TAG && parser.depth == depth) break
+                        if (parser.eventType == XmlPullParser.START_TAG && parser.name in setOf("MsgID", "Receiver", "Sender", "Body", "SendDate")) {
+                            val name = parser.name
+                            fields[name] = parser.nextText()
+                        }
+                    }
+                    val id = fields["MsgID"]?.toLongOrNull() ?: continue
+                    val body = fields["Body"].orEmpty()
+                    if (id > 0 && body.isNotBlank()) sentRows.add(Sent(id, fields["Receiver"].orEmpty(), fields["Sender"].orEmpty(), body, fields["SendDate"].orEmpty()))
                 } else if (found && key in labels) lines.add("${labels[key]}: ${parser.nextText()}")
                 else if (found && key == "MsgReceptions" && lines.isNotEmpty()) lines.add("")
             }

@@ -83,6 +83,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         val st = _state.value
         val grouped = LinkedHashMap<String, MutableList<SmsMessage>>()
         st.messages.forEach { msg ->
+            if (filter == "out" && !msg.isOutgoing || filter == "in" && msg.isOutgoing) return@forEach
             val p = normalizePhone(msg.phone)
             grouped.getOrPut(p) { mutableListOf() }.add(msg)
         }
@@ -285,6 +286,40 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(messages = updated) }
     }
 
+    private var sentJob: kotlinx.coroutines.Job? = null
+    private fun syncSent(cfg: ApiConfig, silent: Boolean) {
+        if (sentJob?.isActive == true) return
+        sentJob = viewModelScope.launch {
+            try {
+                val rows = PanelSoap.sent(cfg)
+                if (_state.value.apiConfig != cfg) return@launch
+                val existing = _state.value.messages
+                val seen = existing.filter { it.isOutgoing && it.panelOwner == cfg.username }
+                    .map { it.panelMsgId to normalizePhone(it.phone) }.toMutableSet()
+                val added = mutableListOf<SmsMessage>()
+                var missing = 0
+                for (row in rows) {
+                    val phones = row.receiver.split(',', ';', '،', '\n').map { normalizePhone(it) }.filter { it.isNotBlank() }
+                    if (phones.isEmpty()) missing++
+                    for (phone in phones) {
+                        if (!seen.add(row.id to phone)) continue
+                        added.add(SmsMessage(id = "out_${row.id}_$phone", phone = phone, isOutgoing = true,
+                            text = row.body, time = row.date.substringAfter('T', "").take(5), date = row.date.take(10),
+                            status = "sent", line = row.sender, read = true, panelMsgId = row.id, panelOwner = cfg.username))
+                    }
+                }
+                val merged = existing + added
+                if (added.isNotEmpty()) storage.saveMessages(merged)
+                _state.update { it.copy(messages = merged, statusMessage = if (silent) it.statusMessage else
+                    "ارسالی پنل: ${added.size} پیام جدید" + if (missing > 0) "؛ $missing پیام بدون شماره گیرنده" else "") }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!silent) _state.update { it.copy(statusMessage = "دریافت پیام‌های ارسالی پنل ناموفق بود") }
+            }
+        }
+    }
+
     fun syncIncomingMessages(silentIfEmpty: Boolean = false) {
         val cfg = _state.value.apiConfig
         if (cfg.demoMode || cfg.username.isBlank() || cfg.password.isBlank()) {
@@ -309,6 +344,7 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
+        syncSent(cfg, silentIfEmpty)
         viewModelScope.launch {
             _state.update { it.copy(isSyncing = true) }
             runCatching {
@@ -421,21 +457,13 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
                     check(n.signum() >= 0) { "خطای اعتبار: $raw" }
                     return n.stripTrailingZeros().toPlainString()
                 }
-                val a = runCatching { amount(PanelSoap.credit(cfg)) }.getOrNull()
-                val rest = runCatching {
+                val creditVal = runCatching { amount(PanelSoap.credit(cfg)) }.getOrElse {
                 val resp = MelipayamakClient.api.getCredit(mapOf("username" to cfg.username, "password" to cfg.password))
                 fun field(key: String) = resp.get(key)?.takeIf { it.isJsonPrimitive }?.asString
                 val ret = field("RetStatus")
                 check(ret == "1") { "پاسخ پنل (${ret ?: "نامشخص"}): ${field("StrRetStatus") ?: "پاسخ نامعتبر"}" }
                 val value = field("Value") ?: error("اعتبار در پاسخ نیست")
                     amount(value)
-                }
-                val b = rest.getOrNull()
-                val creditVal = when {
-                    a == null -> "REST: ${rest.getOrThrow()}"
-                    b == null -> "SOAP: $a"
-                    a == b -> a
-                    else -> "SOAP: $a | REST: $b"
                 }
                 if (ticket != creditRequest) return@launch
                 val saved = _state.value.apiConfig
